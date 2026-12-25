@@ -1,3 +1,4 @@
+import type { PitchFrame } from "@hum2music/core";
 import { DEFAULT_HOP_SIZE, detectPitchYin } from "./yin.ts";
 import { removePitchOutliers, smoothPitchTrajectory } from "./smoothing.ts";
 import { segmentNotes } from "./segmentation.ts";
@@ -20,14 +21,26 @@ export interface TranscribedNote {
 const MIN_NOTE_DURATION_MS = 100;
 
 /**
- * Audio-to-melody transcription pipeline: raw samples -> YIN pitch track ->
- * outlier removal and smoothing -> note segmentation -> non-vocal
- * interference rejection -> integer MIDI notes ready for export. There is
- * no tempo/beat model yet, so timing stays in ms.
+ * Runs YIN pitch detection followed by outlier removal and smoothing - the
+ * first half of `transcribeMelody`'s pipeline, exposed separately so a
+ * caller that also wants to display the pitch curve (e.g. a UI preview)
+ * doesn't need to run YIN a second time to get it.
  */
-export function transcribeMelody(samples: Float32Array, sampleRate: number): TranscribedNote[] {
-  const rawFrames = detectPitchYin(samples, sampleRate);
-  const cleaned = smoothPitchTrajectory(removePitchOutliers(rawFrames));
+export function computeCleanedPitchTrack(samples: Float32Array, sampleRate: number): PitchFrame[] {
+  return smoothPitchTrajectory(removePitchOutliers(detectPitchYin(samples, sampleRate)));
+}
+
+/**
+ * The rest of `transcribeMelody`'s pipeline: note segmentation ->
+ * non-vocal interference rejection -> integer MIDI notes ready for
+ * export, given an already-computed cleaned pitch track (see
+ * `computeCleanedPitchTrack`).
+ */
+export function transcribeFromPitchTrack(
+  cleaned: PitchFrame[],
+  samples: Float32Array,
+  sampleRate: number,
+): TranscribedNote[] {
   const hopMs = (DEFAULT_HOP_SIZE / sampleRate) * 1000;
   const minVoicedFrames = Math.max(2, Math.ceil(MIN_NOTE_DURATION_MS / hopMs));
   const candidates = segmentNotes(cleaned, { hopMs, minVoicedFrames });
@@ -42,6 +55,16 @@ export function transcribeMelody(samples: Float32Array, sampleRate: number): Tra
   }));
 
   return rejectInvariantTones(notes);
+}
+
+/**
+ * Audio-to-melody transcription pipeline: raw samples -> YIN pitch track ->
+ * outlier removal and smoothing -> note segmentation -> non-vocal
+ * interference rejection -> integer MIDI notes ready for export. There is
+ * no tempo/beat model yet, so timing stays in ms.
+ */
+export function transcribeMelody(samples: Float32Array, sampleRate: number): TranscribedNote[] {
+  return transcribeFromPitchTrack(computeCleanedPitchTrack(samples, sampleRate), samples, sampleRate);
 }
 
 function clampMidiPitch(pitch: number): number {
